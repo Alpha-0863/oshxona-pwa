@@ -857,8 +857,14 @@ function makeCashierScanView() {
           : '<div class="group"><div class="row"><div class="r-sub" style="padding:4px 0">Очередь пуста</div></div></div>') +
         (other > 0 ? '<div class="ios-date" style="padding:10px 4px">Ещё ' + other + ' в других корпусах — видны в разделе «Заказы»</div>' : '') +
         '<div style="height:20px"></div>';
-      $('#cs-scan', holder).onclick = () => ScanUI.open((data) => {
-        openScanned(data);
+      $('#cs-scan', holder).onclick = () => ScanUI.open(async (data) => {
+        try {
+          const resp = await API.post('/api/orders/redeem', { code: data.code, sig: data.sig });
+          openScanned(resp);
+        } catch (e) {
+          toast(apiErrText(e));
+          haptic(60);
+        }
       });
       $('#cs-manual', holder).onclick = () => manualCodeSheet((data, resp) => openScanned(resp));
       $$('.row[data-id]', holder).forEach(r => {

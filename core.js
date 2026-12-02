@@ -1376,7 +1376,7 @@ async function boot() {
           ch.subscribe();
         } catch (e) {}
       }
-      if ('serviceWorker' in navigator && S.mode !== 'demo' && location.protocol.startsWith('http')) {
+      if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
         navigator.serviceWorker.register('sw.js').catch(() => {});
       }
       return;
