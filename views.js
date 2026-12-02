@@ -40,13 +40,8 @@ function renderLogin() {
       '  <div class="form-err" id="lg-err"></div>' +
       '  <button class="btn" id="lg-go">Войти</button>' +
       '  <div style="text-align:center;margin-top:18px"><button class="link" id="lg-reg">Создать аккаунт студента</button></div>' +
-      (S.mode === 'demo'
-        ? '<div style="text-align:center;margin-top:26px;font-size:12px;color:var(--txt2);line-height:1.7">Демо-доступ:<br>student / student123 · kassa1 / kassa123 · admin / admin123</div>'
-        : '') +
       '</div>' +
-      '<div class="version">' + esc(S.boot.settings.app_name || 'Oshxona') + ' · ' +
-      '<span class="mode-tag ' + (S.mode === 'server' || S.mode === 'supabase' ? 'server' : '') + '"><span class="dot"></span>' +
-      (S.mode === 'supabase' ? 'Supabase' : (S.mode === 'server' ? 'Сервер' : 'Демо-режим')) + '</span></div>';
+      '<div class="version">' + esc(S.boot.settings.app_name || 'Oshxona') + '</div>';
     const err = $('#lg-err', scr);
     const go = async () => {
       const login = $('#lg-login', scr).value.trim();
@@ -425,7 +420,7 @@ async function paymentSheet(total, onDone, existingOrder) {
     '<div class="group">' +
     rowHtml('balance', IC.wallet, 'rgba(0,122,255,.12)', 'С баланса', 'Доступно: ' + money(balance),
       enough ? '' : 'lack') +
-    rowHtml('card', IC.card, 'rgba(52,199,89,.13)', 'Демо-карта', '•••• 4242 · тестовая оплата') +
+    rowHtml('card', IC.card, 'rgba(52,199,89,.13)', 'Банковская карта', 'Тестовая оплата') +
     '</div>' +
     '<div style="height:14px"></div>' +
     '<div class="total-row" style="padding:2px 4px 10px"><span>К оплате</span><span>' + money(total) + '</span></div>' +
@@ -714,8 +709,6 @@ function makeProfileView() {
           ? '<div class="row">' + IC.pin + '<div class="grow"><div class="r-title">Корпус кассы</div></div>' +
             '<div class="r-value">' + esc(b ? b.name : '—') + '</div></div>'
           : '')) +
-      '  <div class="row"><div class="grow"><div class="r-title">Режим подключения</div></div>' +
-      '  <div class="r-value">' + (S.mode === 'server' ? 'Сервер' : 'Демо') + '</div></div>' +
       (!isStandalone()
         ? '  <div class="row" id="pf-inst">' + IC.install +
           '  <div class="grow"><div class="r-title">Установить приложение</div>' +
@@ -1469,8 +1462,6 @@ function makeAdminMoreView() {
       '<div class="group">' +
       '<div class="row" id="mo-s">' + IC.gear + '<div class="grow"><div class="r-title">Настройки</div>' +
       '<div class="r-sub">Название и валюта</div></div><span class="chev"></span></div>' +
-      '<div class="row"><div class="grow"><div class="r-title">Режим</div></div>' +
-      '<div class="r-value">' + (S.mode === 'server' ? 'Сервер' : 'Демо') + '</div></div>' +
       '</div>' +
       '<div class="section-gap"></div>' +
       '<div class="group"><div class="row" id="mo-out">' + IC.logout +
