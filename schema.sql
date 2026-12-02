@@ -4,7 +4,7 @@
 -- После выполнения: Authentication -> Providers -> Email -> выключить "Confirm email".
 -- ============================================================
 
-create extension if not exists pgcrypto;
+create extension if not exists pgcrypto with schema extensions;
 
 -- ------------------------------------------------------------
 -- Справочники
@@ -109,12 +109,12 @@ alter table public.orders replica identity full;
 -- Хелперы ролей (security definer — чтобы политики не зацикливались)
 -- ------------------------------------------------------------
 create or replace function public.is_staff() returns boolean
-language sql stable security definer set search_path = public as $$
+language sql stable security definer set search_path = public, extensions as $$
   select exists (select 1 from public.profiles where id = auth.uid() and role in ('cashier','admin'));
 $$;
 
 create or replace function public.is_admin() returns boolean
-language sql stable security definer set search_path = public as $$
+language sql stable security definer set search_path = public, extensions as $$
   select exists (select 1 from public.profiles where id = auth.uid() and role = 'admin');
 $$;
 
@@ -122,7 +122,7 @@ $$;
 -- Профиль создаётся автоматически при регистрации в auth
 -- ------------------------------------------------------------
 create or replace function public.handle_new_user() returns trigger
-language plpgsql security definer set search_path = public as $$
+language plpgsql security definer set search_path = public, extensions as $$
 begin
   insert into public.profiles (id, login, name, role, building_id, balance, blocked)
   values (
@@ -257,7 +257,7 @@ end $$;
 -- JSON-представление заказа (как его ждёт клиент)
 -- ------------------------------------------------------------
 create or replace function public.order_to_json(o public.orders)
-returns jsonb language sql stable security definer set search_path = public as $$
+returns jsonb language sql stable security definer set search_path = public, extensions as $$
   select jsonb_build_object(
     'id', o.id, 'code', o.code, 'sig', o.sig, 'status', o.status, 'total', o.total,
     'pay_method', o.pay_method, 'receipt_no', o.receipt_no,
@@ -283,7 +283,7 @@ $$;
 -- RPC: создание заказа студентом
 -- ------------------------------------------------------------
 create or replace function public.create_order(p_building_id int, p_items jsonb)
-returns jsonb language plpgsql security definer set search_path = public as $$
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
 declare
   me        public.profiles;
   o         public.orders;
@@ -337,7 +337,7 @@ end $$;
 -- RPC: кассир находит заказ по коду (скан QR / ручной ввод)
 -- ------------------------------------------------------------
 create or replace function public.redeem_order(p_code text, p_sig text)
-returns jsonb language plpgsql security definer set search_path = public as $$
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
 declare
   o public.orders;
 begin
@@ -352,7 +352,7 @@ end $$;
 -- RPC: оплата заказа (баланс или карта)
 -- ------------------------------------------------------------
 create or replace function public.pay_order(p_order_id int, p_method text)
-returns jsonb language plpgsql security definer set search_path = public as $$
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
 declare
   o   public.orders;
   me  public.profiles;
@@ -386,7 +386,7 @@ end $$;
 -- RPC: выдача заказа кассиром
 -- ------------------------------------------------------------
 create or replace function public.issue_order(p_order_id int)
-returns jsonb language plpgsql security definer set search_path = public as $$
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
 declare
   o public.orders;
 begin
@@ -403,7 +403,7 @@ end $$;
 -- RPC: отмена неоплаченного заказа студентом
 -- ------------------------------------------------------------
 create or replace function public.cancel_order(p_order_id int)
-returns jsonb language plpgsql security definer set search_path = public as $$
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
 declare
   o public.orders;
   me public.profiles;
@@ -421,7 +421,7 @@ end $$;
 -- RPC: изменение баланса (пополнение — кассир и админ, списание — админ)
 -- ------------------------------------------------------------
 create or replace function public.adjust_balance(p_user_id uuid, p_delta int)
-returns jsonb language plpgsql security definer set search_path = public as $$
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
 declare
   target public.profiles;
   staff  public.profiles;
@@ -444,7 +444,7 @@ end $$;
 create or replace function public.admin_create_user(
   p_login text, p_password text, p_name text,
   p_role text, p_building_id int, p_balance int)
-returns jsonb language plpgsql security definer set search_path = public as $$
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
 declare
   v_id    uuid;
   v_login text := lower(btrim(coalesce(p_login, '')));
@@ -460,14 +460,23 @@ begin
     raise exception 'LOGIN_TAKEN';
   end if;
   v_id := gen_random_uuid();
-  insert into auth.users (id, aud, role, email, encrypted_password, email_confirmed_at,
+  insert into auth.users (id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
+      confirmation_token, recovery_token, email_change, email_change_token_new,
+      email_change_token_current, reauthentication_token,
       raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
-  values (v_id, 'authenticated', 'authenticated', v_email,
+  values (v_id, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', v_email,
       crypt(p_password, gen_salt('bf')), now(),
+      '', '', '', '', '', '',
       '{"provider":"email","providers":["email"]}'::jsonb,
       jsonb_build_object('name', coalesce(p_name, ''), 'role', p_role,
         'building_id', p_building_id, 'balance', coalesce(p_balance, 0)),
       now(), now());
+  -- identity email-провайдера: без неё GoTrue не находит пользователя при входе
+  insert into auth.identities (id, user_id, identity_data, provider_id, provider,
+      last_sign_in_at, created_at, updated_at)
+  values (gen_random_uuid(), v_id,
+      jsonb_build_object('sub', v_id::text, 'email', v_email),
+      v_id::text, 'email', now(), now(), now());
   return (select to_jsonb(p) from public.profiles p where p.id = v_id);
 end $$;
 
@@ -476,7 +485,7 @@ end $$;
 -- ------------------------------------------------------------
 create or replace function public.admin_update_user(
   p_user_id uuid, p_name text, p_building_id int, p_blocked boolean, p_password text)
-returns jsonb language plpgsql security definer set search_path = public as $$
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
 declare
   target public.profiles;
 begin
@@ -514,7 +523,7 @@ end $$;
 -- RPC: удаление пользователя администратором
 -- ------------------------------------------------------------
 create or replace function public.admin_delete_user(p_user_id uuid)
-returns boolean language plpgsql security definer set search_path = public as $$
+returns boolean language plpgsql security definer set search_path = public, extensions as $$
 declare
   target public.profiles;
 begin
@@ -534,7 +543,7 @@ end $$;
 -- RPC: статистика для админа
 -- ------------------------------------------------------------
 create or replace function public.get_stats()
-returns jsonb language plpgsql security definer set search_path = public as $$
+returns jsonb language plpgsql security definer set search_path = public, extensions as $$
 declare
   result jsonb;
 begin
@@ -620,14 +629,24 @@ begin
   select id into v_id from auth.users where lower(email) = v_email limit 1;
   if v_id is null then
     v_id := gen_random_uuid();
-    insert into auth.users (id, aud, role, email, encrypted_password, email_confirmed_at,
+    insert into auth.users (id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
+        confirmation_token, recovery_token, email_change, email_change_token_new,
+        email_change_token_current, reauthentication_token,
         raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
-    values (v_id, 'authenticated', 'authenticated', v_email,
-        crypt('admin123', gen_salt('bf')), now(),
+    values (v_id, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', v_email,
+        extensions.crypt('admin123', extensions.gen_salt('bf')), now(),
+        '', '', '', '', '', '',
         '{"provider":"email","providers":["email"]}'::jsonb,
         jsonb_build_object('name', 'Администратор', 'role', 'admin'),
         now(), now());
   end if;
+  -- identity email-провайдера (GoTrue находит пользователя по ней при входе)
+  insert into auth.identities (id, user_id, identity_data, provider_id, provider,
+      last_sign_in_at, created_at, updated_at)
+  values (gen_random_uuid(), v_id,
+      jsonb_build_object('sub', v_id::text, 'email', v_email),
+      v_id::text, 'email', now(), now(), now())
+  on conflict do nothing;
   insert into public.profiles (id, login, name, role, building_id, balance, blocked)
   values (v_id, 'admin', 'Администратор', 'admin', null, 0, false)
   on conflict (id) do update set role = 'admin', blocked = false;
