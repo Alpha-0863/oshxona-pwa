@@ -583,7 +583,7 @@ function makeOrderDetailView(orderId) {
         '</div>' +
         (order.status !== 'created' && order.status !== 'cancelled'
           ? '<div class="section-label">Чек</div><div class="group">' +
-            '<div class="row"><div class="grow"><div class="r-title">Электронный чек</div>' +
+            '<div class="row" id="ord-receipt"><div class="grow"><div class="r-title">Электронный чек</div>' +
             '<div class="r-sub">№ ' + esc(order.receipt_no || '—') + (order.pay_method ? ' · ' + PAY_METHODS[order.pay_method] : '') + '</div></div>' +
             '<span class="chev"></span></div></div>'
           : '') +
@@ -594,7 +594,7 @@ function makeOrderDetailView(orderId) {
         '<div style="height:40px"></div>' +
         '</div>';
       bindNavBar(scr, view);
-      const rRow = $('.group .row:has(.chev)', body);
+      const rRow = $('#ord-receipt', body);
       if (rRow) rRow.onclick = () => Nav.push(makeReceiptView(order));
       if (showQR) drawQR($('#qr-cv', body), orderQRText(order), 220);
       const payBtn = $('#ord-pay', body);
@@ -857,14 +857,8 @@ function makeCashierScanView() {
           : '<div class="group"><div class="row"><div class="r-sub" style="padding:4px 0">Очередь пуста</div></div></div>') +
         (other > 0 ? '<div class="ios-date" style="padding:10px 4px">Ещё ' + other + ' в других корпусах — видны в разделе «Заказы»</div>' : '') +
         '<div style="height:20px"></div>';
-      $('#cs-scan', holder).onclick = () => ScanUI.open(async (data) => {
-        try {
-          const resp = await API.post('/api/orders/redeem', { code: data.code, sig: data.sig });
-          openScanned(resp);
-        } catch (e) {
-          toast(apiErrText(e));
-          haptic(60);
-        }
+      $('#cs-scan', holder).onclick = () => ScanUI.open((data, resp) => {
+        openScanned(resp);
       });
       $('#cs-manual', holder).onclick = () => manualCodeSheet((data, resp) => openScanned(resp));
       $$('.row[data-id]', holder).forEach(r => {
@@ -896,8 +890,8 @@ function makeCashierOrdersView() {
         const d = await API.get('/api/orders' + (filter === 'all' ? '' : '?status=' + filter));
         orders = d.orders;
       } catch (e) { /* пусто */ }
-      const todayIso = new Date().toISOString().slice(0, 10);
-      if (filter === 'issued') orders = orders.filter(o => (o.issued_at || '').slice(0, 10) === todayIso);
+      const todayIso = todayKey();
+      if (filter === 'issued') orders = orders.filter(o => dayKey(o.issued_at) === todayIso);
       holder.innerHTML =
         '<div class="large-title">Заказы</div>' +
         '<div class="segment" style="margin-bottom:12px">' +
@@ -987,7 +981,7 @@ function topUpSheet(student, onDone) {
     '<div class="ios-date" style="padding:0 2px 10px">@' + esc(student.login) + ' · на счету ' + money(student.balance) + '</div>' +
     '<div class="field">' + IC.wallet + '<input id="tu-am" inputmode="numeric" placeholder="Сумма пополнения"></div>' +
     '<div style="display:flex;gap:8px;margin-bottom:14px">' +
-    [10000, 20000, 50000].map(v => '<button class="btn gray small" data-v="' + v + '" style="flex:1">+' + fmtNum(v) + '</button>').join('') +
+    quickTopUps().map(v => '<button class="btn gray small" data-v="' + v + '" style="flex:1">+' + fmtNum(v) + '</button>').join('') +
     '</div>' +
     '<div class="form-err" id="tu-err"></div>' +
     '<button class="btn green" id="tu-ok">Пополнить</button>' +
@@ -1513,12 +1507,30 @@ function makeBuildingsAdminView() {
           '<div class="r-title">' + esc(b.name) + '</div>' +
           (b.address ? '<div class="r-sub">' + esc(b.address) + '</div>' : '') + '</div>' +
           (!b.active ? '<span class="pill gray"><span class="dot"></span>скрыт</span>' : '') +
-          '<span class="chev"></span></div>').join('') + '</div>' +
+          '<span class="chev"></span>' +
+          '<button class="row-del" data-del="' + b.id + '">' + IC.trash + '</button></div>').join('') + '</div>' +
         '<div style="height:30px"></div>';
       $$('.row[data-id]', holder).forEach(r => {
-        r.onclick = () => {
+        r.onclick = (e) => {
+          if (e.target.closest('.row-del')) return;
           const b = S.boot.buildings.find(x => x.id === Number(r.dataset.id));
           buildingEditSheet(b, refresh);
+        };
+      });
+      $$('.row-del', holder).forEach(btn => {
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          const b = S.boot.buildings.find(x => x.id === Number(btn.dataset.del));
+          if (!b) return;
+          confirmAction('Удалить корпус «' + b.name + '»?',
+            'Корпус можно удалить, только если в нем нет блюд, заказов и пользователей.', 'Удалить', async () => {
+              try {
+                await API.del('/api/buildings/' + b.id);
+                S.boot = await API.get('/api/bootstrap');
+                render();
+                toast('Удалено');
+              } catch (e) { toast(apiErrText(e)); }
+            }, true);
         };
       });
     };

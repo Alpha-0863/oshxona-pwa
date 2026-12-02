@@ -12,11 +12,20 @@ const S = {
 };
 const SUPABASE_URL = 'https://ejidvemevqtxopwidxjs.supabase.co';
 let sb = null;
-function supabaseConfig() {
+async function supabaseConfig() {
   if (window.__OSHXONA_CONFIG__ && window.__OSHXONA_CONFIG__.url && window.__OSHXONA_CONFIG__.key) return window.__OSHXONA_CONFIG__;
   try {
     const j = JSON.parse(localStorage.getItem('oshxona.supabase.config') || 'null');
     if (j && j.url && j.key) return j;
+  } catch (e) {}
+  // Optional deployment config: put config.json next to index.html (never commit the service key).
+  // The anon key is public by design; the service-role key must never be used in the browser.
+  try {
+    const res = await fetch('config.json', { cache: 'no-store' });
+    if (res.ok) {
+      const j = await res.json();
+      if (j && j.url && j.key) return j;
+    }
   } catch (e) {}
   return null;
 }
@@ -37,7 +46,7 @@ function loadScript(src) {
   });
 }
 async function initSupabase() {
-  const cfg = supabaseConfig();
+  const cfg = await supabaseConfig();
   if (!cfg) return null;
   try { await loadScript('vendor/supabase.min.js?v=1'); } catch (e) { return null; }
   if (!window.supabase || typeof window.supabase.createClient !== 'function') return null;
@@ -55,18 +64,54 @@ function esc(s) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 const fmtNum = n => Number(n || 0).toLocaleString('ru-RU');
-const cur = () => (S.boot && S.boot.settings.currency) || 'сум';
+const cur = () => (S.boot && S.boot.settings.currency) || '₽';
 const money = n => fmtNum(n) + ' ' + cur();
+const pad2 = n => String(n).padStart(2, '0');
+
+/* Разбирает дату сервера/демо. Строки без часового пояса считаем локальными:
+   так работают и старый SQLite-сервер, и демо; ISO с Z/смещением переводим в местное время. */
+function parseDateValue(iso) {
+  if (iso instanceof Date) return isNaN(iso.getTime()) ? null : iso;
+  if (!iso) return null;
+  const s = String(iso).trim();
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/);
+  if (m) {
+    if (!m[7]) return new Date(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+    return new Date(s.replace(' ', 'T'));
+  }
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? null : d;
+}
+function localStamp(d) {
+  d = d || new Date();
+  return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + 'T' +
+    pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+}
+function dayKey(value) {
+  const d = parseDateValue(value);
+  if (!d) return String(value || '').slice(0, 10);
+  return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+}
+function todayKey() { return dayKey(new Date()); }
 
 function fmtTime(iso) {
-  if (!iso) return '';
-  // "2026-11-27T14:05:33" -> "27.11, 14:05"
-  return iso.slice(8, 10) + '.' + iso.slice(5, 7) + ' ' + iso.slice(11, 16);
+  const d = parseDateValue(iso);
+  if (!d) return '';
+  // "27.11, 14:05" в местном времени
+  return pad2(d.getDate()) + '.' + pad2(d.getMonth() + 1) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
 }
 function fmtDateLong(iso) {
-  if (!iso) return '';
+  const d = parseDateValue(iso);
+  if (!d) return '';
   const M = ['января','февраля','марта','апреля','мая','июня','июля','августа','сентября','октября','ноября','декабря'];
-  return parseInt(iso.slice(8,10),10) + ' ' + M[parseInt(iso.slice(5,7),10)-1] + ' ' + iso.slice(11,16);
+  return d.getDate() + ' ' + M[d.getMonth()] + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+}
+function quickTopUps() {
+  const c = cur();
+  if (/₽|руб/i.test(c)) return [100, 200, 500];
+  if (/сум|so.?m|uzs/i.test(c)) return [10000, 20000, 50000];
+  if (/\$|usd|€|eur/i.test(c)) return [5, 10, 20];
+  return [100, 200, 500];
 }
 const initials = name => (name || '?').trim().split(/\s+/).filter(w => w && w !== '·')
   .slice(0, 2).map(w => (w[0] || '').toUpperCase()).join('');
@@ -466,10 +511,42 @@ async function apiFetch(method, path, body) {
 
 /* ============================== API: демо-режим (localStorage) ============================== */
 const DEMO_KEY = 'oshxona.demo.v2';
+function migrateDemo(dbj) {
+  if (dbj.meta && dbj.meta.demoVersion >= 3) return dbj;
+  // До v3 демо писало время в UTC без суффикса. Один раз переводим старые записи в местное время.
+  const shift = s => {
+    if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(s)) return s;
+    const raw = s.replace(' ', 'T');
+    const d = /(Z|[+-]\d{2}:?\d{2})$/.test(raw) ? new Date(raw) : new Date(raw + 'Z');
+    return isNaN(d.getTime()) ? s : localStamp(d);
+  };
+  (dbj.users || []).forEach(u => { u.created_at = shift(u.created_at); });
+  (dbj.dishes || []).forEach(d => { d.created_at = shift(d.created_at); });
+  (dbj.images || []).forEach(i => { i.created_at = shift(i.created_at); });
+  (dbj.orders || []).forEach(o => {
+    o.created_at = shift(o.created_at);
+    o.paid_at = shift(o.paid_at);
+    o.issued_at = shift(o.issued_at);
+  });
+  // Старый демо-сид был в сумах; по ТЗ — рубли. Пересчитываем суммы один раз.
+  if (dbj.settings && dbj.settings.currency === 'сум') {
+    const conv = n => Math.max(0, Math.round(Number(n || 0) / 100));
+    dbj.settings.currency = '₽';
+    (dbj.users || []).forEach(u => { u.balance = conv(u.balance); });
+    (dbj.dishes || []).forEach(d => { d.price = conv(d.price); });
+    (dbj.orders || []).forEach(o => {
+      o.total = conv(o.total);
+      (o.items || []).forEach(i => { i.price = conv(i.price); });
+    });
+  }
+  dbj.meta = Object.assign({}, dbj.meta, { demoVersion: 3, localTimes: true });
+  return dbj;
+}
 function demoDb() {
   let dbj = null;
   try { dbj = JSON.parse(localStorage.getItem(DEMO_KEY) || 'null'); } catch (e) { dbj = null; }
   if (!dbj) dbj = demoSeed();
+  else if (!dbj.meta || dbj.meta.demoVersion < 3) { migrateDemo(dbj); demoSave(dbj); }
   return dbj;
 }
 function demoSave(dbj) { localStorage.setItem(DEMO_KEY, JSON.stringify(dbj)); }
@@ -484,10 +561,11 @@ function demoHash(s) {
   return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
 }
 function demoSeed() {
-  const t = new Date().toISOString().slice(0, 19);
+  const t = localStamp();
   const dbj = {
+    meta: { demoVersion: 3, localTimes: true },
     seq: { user: 5, dish: 33, order: 1, receipt: 0, img: 1 },
-    settings: { app_name: 'Oshxona', currency: 'сум' },
+    settings: { app_name: 'Oshxona', currency: '₽' },
     buildings: [
       { id: 1, name: 'Пролетарский 3', address: 'ул. Пролетарский, 3', active: 1 },
       { id: 2, name: 'Мелик-Карамова 64', address: 'ул. Мелик-Карамова, 64', active: 1 },
@@ -510,24 +588,24 @@ function demoSeed() {
   mk('admin', 'admin123', 'Администратор', 'admin', null, 0);
   mk('kassa1', 'kassa123', 'Касса · Пролетарский 3', 'cashier', 1, 0);
   mk('kassa2', 'kassa123', 'Касса · Мелик-Карамова 64', 'cashier', 2, 0);
-  mk('student', 'student123', 'Азиз Каримов', 'student', 1, 50000);
+  mk('student', 'student123', 'Азиз Каримов', 'student', 1, 500);
   const menu = [
-    ['Ош (плов)', 'Классический узбекский плов с говядиной', 18000, 1],
-    ['Лагман', 'Домашняя тянутая лапша с мясом и овощами', 16000, 1],
-    ['Манты (3 шт)', 'На пару, с говядиной и луком', 12000, 1],
-    ['Шашлык куриный', 'Подаётся с луком и лавашом', 20000, 1],
-    ['Шурпа', 'Наваристый суп с говядиной и овощами', 13000, 2],
-    ['Мастава', 'Рисовый суп на говяжьем бульоне', 12000, 2],
-    ['Ачичук', 'Томатный салат с луком и базиликом', 7000, 3],
-    ['Салат «Ташкент»', 'Зелёная редька, говядина, хрустящий лук', 14000, 3],
-    ['Чай зелёный (пиала)', '', 3000, 4],
-    ['Чай чёрный (пиала)', '', 3000, 4],
-    ['Кофе 3-в-1', '', 5000, 4],
-    ['Морс ягодный', '', 6000, 4],
-    ['Самса с говядиной', 'Из тандыра', 10000, 5],
-    ['Патир', 'Слоёная лепёшка', 5000, 5],
-    ['Чак-чак', '', 7000, 6],
-    ['Шоколадное печенье', '', 6000, 6],
+    ['Ош (плов)', 'Классический узбекский плов с говядиной', 180, 1],
+    ['Лагман', 'Домашняя тянутая лапша с мясом и овощами', 160, 1],
+    ['Манты (3 шт)', 'На пару, с говядиной и луком', 120, 1],
+    ['Шашлык куриный', 'Подаётся с луком и лавашом', 200, 1],
+    ['Шурпа', 'Наваристый суп с говядиной и овощами', 130, 2],
+    ['Мастава', 'Рисовый суп на говяжьем бульоне', 120, 2],
+    ['Ачичук', 'Томатный салат с луком и базиликом', 70, 3],
+    ['Салат «Ташкент»', 'Зелёная редька, говядина, хрустящий лук', 140, 3],
+    ['Чай зелёный (пиала)', '', 30, 4],
+    ['Чай чёрный (пиала)', '', 30, 4],
+    ['Кофе 3-в-1', '', 50, 4],
+    ['Морс ягодный', '', 60, 4],
+    ['Самса с говядиной', 'Из тандыра', 100, 5],
+    ['Патир', 'Слоёная лепёшка', 50, 5],
+    ['Чак-чак', '', 70, 6],
+    ['Шоколадное печенье', '', 60, 6],
   ];
   dbj.buildings.forEach(b => {
     menu.forEach(([name, desc, price, cat]) => {
@@ -541,7 +619,7 @@ function demoSeed() {
   return dbj;
 }
 function demoErr(code, message, status) { throw { error: code, message, demo: true }; }
-function demoNow() { return new Date().toISOString().slice(0, 19); }
+function demoNow() { return localStamp(); }
 function demoUser(u) {
   return { id: u.id, login: u.login, name: u.name, role: u.role, building_id: u.building_id, balance: u.balance, blocked: !!u.blocked };
 }
@@ -764,15 +842,27 @@ const Local = {
       return { building: { id: b.id, name: b.name, address: b.address, active: true } };
     }
     const bdm = path.match(/^\/api\/buildings\/(\d+)$/);
-    if (bdm && method === 'PUT') {
+    if (bdm) {
       this._adminOnly(dbj);
-      const b = dbj.buildings.find(x => x.id === Number(bdm[1]));
+      const bid = Number(bdm[1]);
+      const b = dbj.buildings.find(x => x.id === bid);
       if (!b) demoErr('NOT_FOUND', 'Корпус не найден', 404);
-      b.name = String(body.name || b.name).trim() || b.name;
-      b.address = String(body.address != null ? body.address : b.address);
-      b.active = body.active === false ? 0 : 1;
-      demoSave(dbj);
-      return { building: { id: b.id, name: b.name, address: b.address, active: !!b.active } };
+      if (method === 'DELETE') {
+        if (dbj.dishes.some(x => x.building_id === bid) ||
+            dbj.orders.some(x => x.building_id === bid) ||
+            dbj.users.some(x => x.building_id === bid))
+          demoErr('BLD_IN_USE', 'Сначала перенесите или удалите блюда, заказы и пользователей этого корпуса', 409);
+        dbj.buildings = dbj.buildings.filter(x => x.id !== bid);
+        demoSave(dbj);
+        return {};
+      }
+      if (method === 'PUT') {
+        b.name = String(body.name || b.name).trim() || b.name;
+        b.address = String(body.address != null ? body.address : b.address);
+        b.active = body.active === false ? 0 : 1;
+        demoSave(dbj);
+        return { building: { id: b.id, name: b.name, address: b.address, active: !!b.active } };
+      }
     }
     // --- admin: categories
     if (path === '/api/categories' && method === 'POST') {
@@ -855,21 +945,21 @@ const Local = {
     // --- stats
     if (path === '/api/stats' && method === 'GET') {
       this._adminOnly(dbj);
-      const today = demoNow().slice(0, 10);
+      const today = todayKey();
       const paid = dbj.orders.filter(o => ['paid', 'issued'].includes(o.status) &&
-        (o.paid_at || o.created_at).slice(0, 10) === today);
+        dayKey(o.paid_at || o.created_at) === today);
       const week = [];
       for (let i = 6; i >= 0; i--) {
-        const day = new Date(Date.now() - i * 86400000).toISOString().slice(0, 10);
+        const day = dayKey(new Date(Date.now() - i * 86400000));
         const dd = dbj.orders.filter(o => ['paid', 'issued'].includes(o.status) &&
-          (o.paid_at || o.created_at).slice(0, 10) === day);
+          dayKey(o.paid_at || o.created_at) === day);
         week.push({ date: day, orders: dd.length, revenue: dd.reduce((s, o) => s + o.total, 0) });
       }
       return {
         today: {
           orders: paid.length,
           revenue: paid.reduce((s, o) => s + o.total, 0),
-          issued: dbj.orders.filter(o => o.status === 'issued' && (o.issued_at || '').slice(0, 10) === today).length,
+          issued: dbj.orders.filter(o => o.status === 'issued' && dayKey(o.issued_at) === today).length,
           students: dbj.users.filter(u => u.role === 'student').length,
         },
         week,
@@ -951,6 +1041,7 @@ const SUPABASE_ERROR_TEXT = {
   FORBIDDEN: 'Недостаточно прав',
   UNAUTHORIZED: 'Требуется вход',
   CAT_IN_USE: 'Сначала удалите или перенесите блюда этой категории',
+  BLD_IN_USE: 'Сначала перенесите или удалите блюда, заказы и пользователей этого корпуса',
   CANT_DELETE_SELF: 'Нельзя удалить свой аккаунт',
   LAST_ADMIN: 'Нельзя удалить последнего администратора',
   CODE_FAIL: 'Не удалось создать код заказа',
@@ -1016,7 +1107,7 @@ function supaOrder(row) {
 }
 const Supa = {
   async call(method, path, body) {
-    const client = sb || initSupabase();
+    const client = sb || await initSupabase();
     if (!client) throw { ok:false, error:'SERVER_ERROR', message:'Supabase не настроен', status:500 };
     const p0 = path.split('?')[0];
     const qs = new URLSearchParams(path.split('?')[1] || '');
@@ -1214,13 +1305,23 @@ const Supa = {
         return { building: data };
       }
       let bdm = path.match(/^\/api\/buildings\/(\d+)$/);
-      if (bdm && method === 'PUT') {
+      if (bdm) {
         const bid = Number(bdm[1]);
-        const payload = { name: body.name, address: body.address != null ? body.address : undefined, active: body.active === false ? false : true };
-        if (payload.address === undefined) delete payload.address;
-        const { data, error } = await client.from('buildings').update(payload).eq('id', bid).select('id,name,address,active').single();
-        if (error) supaThrow(error);
-        return { building: data };
+        if (method === 'DELETE') {
+          const { error } = await client.from('buildings').delete().eq('id', bid);
+          if (error) {
+            if (error.code === '23503') throw { ok:false, error:'BLD_IN_USE', message: SUPABASE_ERROR_TEXT.BLD_IN_USE, status:409 };
+            supaThrow(error);
+          }
+          return {};
+        }
+        if (method === 'PUT') {
+          const payload = { name: body.name, address: body.address != null ? body.address : undefined, active: body.active === false ? false : true };
+          if (payload.address === undefined) delete payload.address;
+          const { data, error } = await client.from('buildings').update(payload).eq('id', bid).select('id,name,address,active').single();
+          if (error) supaThrow(error);
+          return { building: data };
+        }
       }
       // categories
       if (path === '/api/categories' && method === 'POST') {
@@ -1266,13 +1367,19 @@ const Supa = {
       if (um) {
         const uid = um[1];
         if (method === 'PUT') {
-          const payload = {};
-          if (body.name != null) payload.name = body.name;
-          if (body.building_id !== undefined) payload.building_id = body.building_id ? Number(body.building_id) : null;
-          if (body.blocked !== undefined) payload.blocked = !!body.blocked;
-          const { data, error } = await client.from('profiles').update(payload).eq('id', uid).select('id,login,name,role,building_id,balance,blocked').single();
+          // Password changes go through a security-definer RPC: the browser never
+          // has the service-role key and cannot write auth.users directly.
+          const { data, error } = await client.rpc('admin_update_user', {
+            p_user_id: uid,
+            p_name: body.name != null ? body.name : null,
+            p_building_id: body.building_id !== undefined
+              ? (body.building_id ? Number(body.building_id) : null)
+              : null,
+            p_blocked: body.blocked !== undefined ? !!body.blocked : null,
+            p_password: body.password ? String(body.password) : null,
+          });
           if (error) supaThrow(error);
-          return { user: supaProfile(data) };
+          return { user: supaProfile(data.user || data) };
         }
         if (method === 'DELETE') {
           const { error } = await client.rpc('admin_delete_user', { p_user_id: uid });
@@ -1376,9 +1483,6 @@ async function boot() {
           ch.subscribe();
         } catch (e) {}
       }
-      if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-        navigator.serviceWorker.register('sw.js').catch(() => {});
-      }
       return;
     } catch (e) {
       S.token = null; localStorage.removeItem('oshxona.token');
@@ -1387,7 +1491,13 @@ async function boot() {
   }
   renderLogin();
 }
+function registerServiceWorker() {
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+}
 document.addEventListener('DOMContentLoaded', () => {
+  registerServiceWorker();
   boot().catch(e => {
     console.error(e);
     app().innerHTML = '<div class="screen"><div class="empty" style="margin-top:40vh">' +

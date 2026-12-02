@@ -69,7 +69,13 @@ const ScanUI = {
         return;
       }
       close();
-      onResult(data);
+      try {
+        const resp = await API.post('/api/orders/redeem', { code: data.code, sig: data.sig });
+        onResult(data, resp);
+      } catch (e) {
+        toast(apiErrText(e));
+        haptic(60);
+      }
     };
 
     // путь 1: BarcodeDetector (Chrome на Android — быстрый)

@@ -1,12 +1,12 @@
 /* Oshxona — service worker: офлайн-кэш оболочки приложения */
 'use strict';
-const CACHE = 'oshxona-v9';
+const CACHE = 'oshxona-v10';
 const ASSETS = [
   './',
   './index.html',
-  './core.js?v=6',
-  './views.js?v=5',
-  './scanner.js?v=3',
+  './core.js?v=7',
+  './views.js?v=6',
+  './scanner.js?v=4',
   './vendor/qrcode.min.js?v=3',
   './vendor/jsQR.js?v=3',
   './vendor/supabase.min.js?v=1',
